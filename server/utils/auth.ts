@@ -1,19 +1,14 @@
-import type { H3Event } from 'h3'
-import { serverSupabaseClient, serverSupabaseUser } from '#supabase/server'
+import { getHeader, type H3Event } from 'h3'
+import { serverSupabaseClient } from '#supabase/server'
 
 export async function getUserIdFromToken(event: H3Event): Promise<string | null> {
-  const cookieUser = await serverSupabaseUser(event)
-  if (cookieUser?.id) return cookieUser.id
-
-  const authHeader = getHeader(event, 'authorization')
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
-  if (!token) return null
-
-  const supabase = await serverSupabaseClient(event)
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser(token)
-  if (error || !user) return null
-  return user.id
+  const client = await serverSupabaseClient(event)
+  const header = getHeader(event, 'authorization')
+  if (header?.startsWith('Bearer ')) {
+    const { data, error } = await client.auth.getUser(header.slice(7))
+    return error ? null : (data.user?.id ?? null)
+  }
+  // Native <img> requests carry the session cookie. getClaims verifies the token.
+  const { data, error } = await client.auth.getClaims()
+  return error ? null : (data?.claims.sub ?? null)
 }

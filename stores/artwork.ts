@@ -39,29 +39,9 @@ export interface Artwork {
 }
 
 export const useArtworkStore = defineStore('artwork', {
-  state: () => ({
-    artworkById: {} as Record<string, Artwork>,
-  }),
-
-  getters: {
-    cachedArtworkById:
-      (state) =>
-      (id: string): Artwork | null =>
-        state.artworkById[id] ?? null,
-  },
-
   actions: {
-    cacheArtwork(artwork: Artwork) {
-      this.artworkById[artwork.id] = artwork
-
-      return artwork
-    },
-
     async fetchArtworkById(id: string): Promise<Artwork | null> {
-      const cached = this.cachedArtworkById(id)
-
-      if (cached) return cached
-
+      // Visibility and the current account may have changed since the last visit.
       const supabase = useSupabaseClient()
 
       const { data, error } = await supabase
@@ -80,7 +60,7 @@ export const useArtworkStore = defineStore('artwork', {
 
       const artwork = mapArtworkRow(data as Parameters<typeof mapArtworkRow>[0])
 
-      return this.cacheArtwork(artwork)
+      return artwork
     },
 
     async addArtwork(payload: {
@@ -110,7 +90,7 @@ export const useArtworkStore = defineStore('artwork', {
         headers: { Authorization: `Bearer ${token}` },
       })
 
-      return this.cacheArtwork(created)
+      return created
     },
 
     async patchArtwork(
@@ -142,7 +122,7 @@ export const useArtworkStore = defineStore('artwork', {
         headers: { Authorization: `Bearer ${token}` },
       })
 
-      return this.cacheArtwork(updated)
+      return updated
     },
 
     async toggleLike(artwork: Artwork) {
@@ -184,8 +164,6 @@ export const useArtworkStore = defineStore('artwork', {
           artwork.likes = [...artwork.likes, userId]
         }
 
-        const cached = this.artworkById[id]
-        if (cached) cached.likes = artwork.likes
         toast.success(wasCollected ? '已取消收藏' : '已收藏')
       } catch (err) {
         const msg = (err as Error)?.message ?? '操作失败'
@@ -209,7 +187,7 @@ export const useArtworkStore = defineStore('artwork', {
         headers,
       })
 
-      return this.cacheArtwork(updated)
+      return updated
     },
   },
 })

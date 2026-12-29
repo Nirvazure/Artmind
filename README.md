@@ -30,7 +30,7 @@
 | UI         | @yeger/vue-masonry-wall（瀑布流）、vanilla-tilt（卡片动效） |
 | 后端       | Nitro（AI 分类、图片压缩、Storage 写入）                    |
 | 认证与数据 | YQYHub Supabase Auth + `artmind` schema Postgres（RLS）     |
-| 图片存储   | Supabase Storage，公开桶 `Artmind`（temp / artworks）       |
+| 图片存储   | Supabase Storage，私有桶 `Artmind-private`（临时图 / 作品） |
 | 图片处理   | sharp（上传压缩、尺寸读取）                                 |
 | AI         | Hugging Face Space（keremberke 艺术流派分类，27 类）        |
 | 部署       | Vercel（`maxDuration: 180s`）                               |
@@ -131,7 +131,7 @@ yarn format         # Prettier 全项目格式化
 yarn format:check   # Prettier 检查
 yarn typecheck      # 类型检查
 yarn test           # Node 单元测试
-yarn storage:cleanup # 临时文件清理预览（不会删除）
+yarn storage:cleanup --private # 私有临时图清理预览（不会删除）
 ```
 
 ### 提交前自动格式化
@@ -150,7 +150,7 @@ ArtMind 使用 [YQYHub 公用 Supabase](docs/yqyhub-shared-auth.md)，业务表�
 
 **推荐上线顺序：**
 
-1. SQL Editor 执行 [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql)
+1. 新项目依次执行 [SQL 迁移 001 至 006](supabase/migrations/)，已有项目只执行未应用的迁移。升级旧图片存储前请先阅读[切换步骤](docs/private-storage.md)。
 2. **Project Settings → API → Exposed schemas**：添加 `artmind`
 3. 配置 Vercel 环境变量并部署
 4. **Authentication → URL Configuration**：
@@ -182,19 +182,10 @@ ArtMind 使用 [YQYHub 公用 Supabase](docs/yqyhub-shared-auth.md)，业务表�
 
 ### Supabase Storage
 
-```
-Artmind/
-├── temp/       # 临时文件（未保存到画廊）
-├── artworks/   # 持久化作品
-├── painters/   # 有来源与许可记录的画家肖像
-└── vincent.jpg # 分析加载图
-```
-
-- 沿用现有 Supabase 项目，桶名严格为 `Artmind`，设为公开。图片链接可公开访问，作品列表继续由数据库 RLS 控制。
-- 上传通过 Nitro，服务端管理密钥不发给浏览器；检查共享项目的 Storage 策略，确保客户端无本桶写入权限。可在 SQL Editor 执行 [`003_storage_write_guard.sql`](supabase/migrations/003_storage_write_guard.sql)。
-- 保存作品时从 `temp/` 复制到 `artworks/`，保留原临时对象。上传尝试压缩到 1MB；压缩失败时保留原文件，需相应设置桶大小限制。MIME 根据实际图片内容识别。
-- 临时文件手动清理：先暂停上传和保存，运行 `yarn storage:cleanup` 预览；确认后运行 `yarn storage:cleanup --apply`。仅删除超过 24 小时的 `temp/` 对象，跳过作品、资料、流派修正的直接引用；流水记录保留。
-- 迁移文件的原始时间从 `.storage-migration/manifest.json` 读取，也可通过 `--manifest <path>` 指定；新文件使用上传时间。迁移与回滚说明见 [`docs/storage-migration.md`](docs/storage-migration.md)。
+- `Artmind-private` 私有桶存放临时图 `temp/<id>` 和作品 `artworks/<用户 ID>/<作品 ID>`。公开桶 `Artmind` 仅保留画家肖像和加载图等公共素材。
+- 浏览器通过站内地址读图。服务端逐次验证作品可见性或临时图归属，使用 60 秒签名读取并返回图片字节，禁止缓存。访客临时图绑定当前浏览器，有效期 24 小时，登录保存后只能由该账号管理。仅已发布且设为公开的作品允许其他人访问。
+- 上线前执行 [006_private_media.sql](supabase/migrations/006_private_media.sql)，并按[私有存储迁移手册](docs/private-storage.md)暂停写入、备份和迁移。先用 `yarn storage:migrate-private` 预览，`--apply` 复制校验并切换引用。旧公开链接在执行单独的 `--purge` 清理并等待缓存失效前仍可能可用，外部托管原图需单独处理。
+- `yarn storage:cleanup --private` 预览私有临时图清理，确认后加 `--apply`。省略 `--private` 处理旧公开桶，详见[旧迁移手册](docs/storage-migration.md)。
 
 ---
 
@@ -227,7 +218,9 @@ Artmind/
 | 方法 | 路径                         | 说明                                     |
 | ---- | ---------------------------- | ---------------------------------------- |
 | POST | `/api/classify`              | 风格分类（multipart 或 JSON `imageUrl`） |
-| POST | `/api/upload`                | 上传至 `Artmind/temp/`                   |
+| GET  | `/api/uploads/:id/image`     | 读取当前上传者的临时图                   |
+| GET  | `/api/artworks/:id/image`    | 读取有权查看的作品原图                   |
+| POST | `/api/upload`                | 上传至私有临时区                         |
 | POST | `/api/artworks`              | 新增作品（需鉴权，temp → artworks）      |
 | PUT  | `/api/artworks/:id/analysis` | 更新作品分析结果                         |
 | GET  | `/api/painters`              | 艺术家列表                               |
@@ -243,13 +236,13 @@ Artmind/
 
 1. 关联 Git 仓库，Framework Preset 选 **Nuxt**
 2. 按环境配置 `SUPABASE_URL`、`SUPABASE_PUBLISHABLE_KEY`、`SUPABASE_SECRET_KEY` 和 `PAINTING_INFERENCE_URL`；Preview 使用测试后端对应的配置
-3. 确认公开桶 `Artmind` 和客户端写入限制，按需手动清理 `temp/`
+3. 按[私有存储迁移手册](docs/private-storage.md)执行权限迁移和历史图片切换
 4. 修改 Supabase 变量后须 **Redeploy**
 5. 构建命令：`yarn build`
 
 `SUPABASE_SECRET_KEY` 填写 Supabase 中为 Artmind 创建的完整新版密钥（`sb_secret_...`），本地开发与存储维护脚本也使用 `.env` 中的同名变量。服务端仅使用新版密钥，不再读取 `SUPABASE_SERVICE_ROLE_KEY`；部署前须配置新变量，再移除 Artmind 的旧变量。公开 URL 和 Publishable Key 必须属于密钥对应的 Supabase 项目，可通过 Vercel Shared 管理。
 
-Secret Key 仅用于 Nitro 服务端和维护脚本，不得放入 `NUXT_PUBLIC_*` 或公开运行配置。它绕过 RLS，应用仍须执行鉴权；专用 Key 便于独立轮换，不限制到 `artmind` schema。Artmind 不需要数据库连接串，此次无需数据库迁移。直接启动构建产物时也可通过私有变量 `NUXT_SUPABASE_SECRET_KEY` 覆盖运行配置。
+Secret Key 仅用于 Nitro 服务端和维护脚本，不得放入 `NUXT_PUBLIC_*` 或公开运行配置。它绕过 RLS，应用仍须执行鉴权；专用 Key 便于独立轮换，不限制到 `artmind` schema。Artmind 不需要数据库连接串，本次需执行数据库迁移 006。直接启动构建产物时也可通过私有变量 `NUXT_SUPABASE_SECRET_KEY` 覆盖运行配置。
 
 **Serverless 兼容处理：**
 

@@ -319,7 +319,6 @@ function syncEditableFromResult() {
 }
 
 function applyResolvedArtwork(updated: import('~/stores/artwork').Artwork) {
-  artworkStore.cacheArtwork(updated)
   analysisSession.commitSavedArtwork(updated, result.value)
   syncEditableFromResult()
 }
@@ -433,13 +432,9 @@ async function loadArtwork() {
   }
 
   try {
-    let a = artworkStore.cachedArtworkById(id.value) ?? undefined
-    if (!a) {
-      artworkLoading.value = true
-      a = (await artworkStore.fetchArtworkById(id.value)) ?? undefined
-      if (sequence !== loadSequence) return
-    }
-
+    artworkLoading.value = true
+    const a = await artworkStore.fetchArtworkById(id.value)
+    if (sequence !== loadSequence) return
     if (!a) {
       pageError.value = '作品不存在'
       notFound.value = true
@@ -669,6 +664,18 @@ onMounted(async () => {
 
 const frameRef = shallowRef<HTMLElement | null>(null)
 watch([id, analyzeMode], loadArtwork)
+watch(
+  () => auth.user.value?.id,
+  (next, previous) => {
+    if (!previous || next === previous) return
+    subject.value = null
+    saveDialogOpen.value = false
+    title.value = ''
+    selectedStyle.value = ''
+    editablePainters.value = []
+    void loadArtwork()
+  },
+)
 watch(id, () => {
   showMobileArtwork()
   mobileSawAnalyzing.value = false

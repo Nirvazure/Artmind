@@ -1,10 +1,10 @@
-import { saveFile } from '../utils/storage'
+import { createTempUpload, readMedia } from '../utils/media-access'
+import { mediaViewer } from '../utils/media-viewer'
 import { classify } from '../utils/classifier'
 import { getTopPaintersByStyle } from '../utils/painter-mapping'
 import { getUserIdFromToken } from '../utils/auth'
 import { getSupabaseAdmin } from '../utils/supabase-admin'
 import type { Json } from '~/types/database.types'
-import { randomUUID } from 'node:crypto'
 
 export interface ClassifyResult {
   styles: { name: string; confidence: number }[]
@@ -24,20 +24,17 @@ export default defineEventHandler(async (event): Promise<ClassifyResult> => {
     const contentType = getHeader(event, 'content-type') ?? ''
     let imageUrl: string
     let model: string | undefined
-    let imageBuffer: Buffer | undefined
+    let imageBuffer: Buffer
+    const userId = await getUserIdFromToken(event)
 
     if (contentType.includes('application/json')) {
       const body = await readBody<{ imageUrl: string; model?: string }>(event)
-      if (!body?.imageUrl) {
+      if (typeof body?.imageUrl !== 'string' || !body.imageUrl) {
         throw createError({ statusCode: 400, message: 'No imageUrl provided' })
       }
       imageUrl = body.imageUrl
       model = body.model
-      // Vercel serverless 无法读取本地文件，将相对路径转为绝对 URL 通过 HTTP 拉取
-      if (imageUrl.startsWith('/') && !imageUrl.startsWith('//')) {
-        const reqUrl = getRequestURL(event)
-        imageUrl = `${reqUrl.origin}${imageUrl}`
-      }
+      imageBuffer = await readMedia(imageUrl, mediaViewer(event, userId))
     } else {
       const formData = await readMultipartFormData(event)
       const image = formData?.find((f) => f.name === 'image')
@@ -47,9 +44,11 @@ export default defineEventHandler(async (event): Promise<ClassifyResult> => {
       }
       imageBuffer = Buffer.isBuffer(image.data) ? image.data : Buffer.from(image.data)
       try {
-        const ext = image.filename?.split('.').pop() ?? 'jpg'
-        const filename = `${randomUUID()}.${ext}`
-        imageUrl = await saveFile(image.data, filename)
+        imageUrl = await createTempUpload(
+          mediaViewer(event, userId, true),
+          imageBuffer,
+          image.filename,
+        )
       } catch {
         throw createError({
           statusCode: 503,
@@ -60,7 +59,7 @@ export default defineEventHandler(async (event): Promise<ClassifyResult> => {
     }
 
     // multipart：用已有 buffer 直接推理，避免额外下载 Storage 中的图片。
-    const result = await classify(imageBuffer ?? imageUrl, model)
+    const result = await classify(imageBuffer, model)
     const painters = await getTopPaintersByStyle(result.topStyle, 3)
     if (process.env.NODE_ENV === 'development') {
       console.warn('[classify] 完成, source:', result.source, 'imageUrl:', imageUrl.slice(0, 50))
@@ -73,7 +72,6 @@ export default defineEventHandler(async (event): Promise<ClassifyResult> => {
       rawLabels: result.rawLabels,
     }
 
-    const userId = await getUserIdFromToken(event)
     if (userId) {
       try {
         const supabase = getSupabaseAdmin()

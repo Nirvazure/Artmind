@@ -260,6 +260,7 @@ export type Database = {
           id: string
           user_id: string | null
           temp_path: string
+          guest_hash: string | null
           expires_at: string
           saved: boolean
           created_at: string
@@ -268,6 +269,7 @@ export type Database = {
           id?: string
           user_id?: string | null
           temp_path: string
+          guest_hash?: string | null
           expires_at: string
           saved?: boolean
           created_at?: string
@@ -276,6 +278,7 @@ export type Database = {
           id?: string
           user_id?: string | null
           temp_path?: string
+          guest_hash?: string | null
           expires_at?: string
           saved?: boolean
           created_at?: string

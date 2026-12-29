@@ -1,3 +1,4 @@
+import { artworkImageUrl } from '../../../utils/private-media'
 import { getArtworkById, updateArtwork } from '../../utils/artworks-data'
 import { getUserIdFromToken } from '../../utils/auth'
 import { insertStyleCorrection } from '../../utils/style-corrections'
@@ -35,6 +36,17 @@ export default defineEventHandler(async (event) => {
   }
   if (body?.style !== undefined && typeof body.style !== 'string') {
     throw createError({ statusCode: 400, message: 'Invalid style' })
+  }
+
+  if (body?.isPublic !== undefined) {
+    if (typeof body.isPublic !== 'boolean')
+      throw createError({ statusCode: 400, message: 'Invalid visibility' })
+    if (existing.imageUrl !== artworkImageUrl(id)) {
+      throw createError({
+        statusCode: 409,
+        message: '作品原图尚未迁移到私有存储，暂不能切换公开状态',
+      })
+    }
   }
 
   const normalizedTitle = body?.title !== undefined ? normalizeArtworkTitle(body.title) : undefined
