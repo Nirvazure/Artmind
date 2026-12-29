@@ -26,13 +26,10 @@
 </template>
 
 <script setup lang="ts">
-import type { Artwork } from '~/stores/artwork'
-
 const props = withDefaults(
   defineProps<{
     currentId: string
     style: string
-    artworks: Artwork[]
     limit?: number
     variant?: 'stage' | 'panel'
   }>(),
@@ -42,10 +39,31 @@ const props = withDefaults(
   },
 )
 
-const items = computed(() =>
-  props.artworks
-    .filter((a) => a.id !== props.currentId && a.style === props.style)
-    .slice(0, props.limit),
+const db = useSupabaseClient()
+const items = ref<{ id: string; title: string; imageUrl: string }[]>([])
+watch(
+  () => [props.style, props.currentId, props.limit] as const,
+  async ([style, currentId, limit], _, onCleanup) => {
+    items.value = []
+    if (!style) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    const query = db
+      .from('artworks')
+      .select('id,title,image_url')
+      .eq('is_public', true)
+      .eq('status', 'published')
+      .eq('style', style)
+    if (currentId) query.neq('id', currentId)
+    const { data } = await query
+      .order('created_at', { ascending: false })
+      .limit(limit)
+      .abortSignal(controller.signal)
+    if (!controller.signal.aborted && data) {
+      items.value = data.map((row) => ({ id: row.id, title: row.title, imageUrl: row.image_url }))
+    }
+  },
+  { immediate: true },
 )
 
 const stripRef = ref<HTMLElement | null>(null)

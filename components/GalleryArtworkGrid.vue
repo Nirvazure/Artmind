@@ -29,7 +29,7 @@
         />
       </template>
     </MasonryWall>
-    <div v-if="artworks.length > 0" ref="sentinelRef" class="masonry-sentinel" />
+    <div v-if="paged ? hasMore : artworks.length > 0" ref="sentinelRef" class="masonry-sentinel" />
   </div>
 </template>
 
@@ -42,6 +42,8 @@ const BATCH_SIZE = 24
 const props = withDefaults(
   defineProps<{
     artworks: Artwork[]
+    hasMore?: boolean
+    paged?: boolean
     manageOwn?: boolean
     hasFilters?: boolean
     emptyText?: string
@@ -50,6 +52,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
+  loadMore: []
   clearFilters: []
   updated: [artwork: Artwork]
   collectionChange: [artwork: Artwork]
@@ -61,7 +64,9 @@ const artworkStore = useArtworkStore()
 const toast = useToast()
 
 const visibleCount = ref(BATCH_SIZE)
-const visibleItems = computed(() => props.artworks.slice(0, visibleCount.value))
+const visibleItems = computed(() =>
+  props.paged ? props.artworks : props.artworks.slice(0, visibleCount.value),
+)
 const collectingIds = ref(new Set<string>())
 const updatingVisibilityIds = ref(new Set<string>())
 
@@ -79,8 +84,7 @@ async function toggleCollect(item: Artwork) {
   collectingIds.value.add(item.id)
   try {
     const before = isCollected(item)
-    artworkStore.artworkById[item.id] = item
-    await artworkStore.toggleLike(item.id)
+    await artworkStore.toggleLike(item)
     if (before !== isCollected(item)) emit('collectionChange', item)
   } finally {
     collectingIds.value.delete(item.id)
@@ -142,7 +146,8 @@ onMounted(() => {
   io = new IntersectionObserver(
     (entries) => {
       if (!entries[0]?.isIntersecting) return
-      if (visibleCount.value < props.artworks.length) {
+      if (props.paged && props.hasMore) emit('loadMore')
+      else if (visibleCount.value < props.artworks.length) {
         visibleCount.value += BATCH_SIZE
       }
     },

@@ -40,8 +40,6 @@ export interface Artwork {
 
 export const useArtworkStore = defineStore('artwork', {
   state: () => ({
-    artworks: [] as Artwork[],
-
     artworkById: {} as Record<string, Artwork>,
   }),
 
@@ -49,48 +47,14 @@ export const useArtworkStore = defineStore('artwork', {
     cachedArtworkById:
       (state) =>
       (id: string): Artwork | null =>
-        state.artworkById[id] ?? state.artworks.find((a) => a.id === id) ?? null,
+        state.artworkById[id] ?? null,
   },
 
   actions: {
     cacheArtwork(artwork: Artwork) {
       this.artworkById[artwork.id] = artwork
 
-      const idx = this.artworks.findIndex((a) => a.id === artwork.id)
-      if (artwork.isPublic) {
-        if (idx === -1) this.artworks.unshift(artwork)
-        else this.artworks[idx] = artwork
-      } else if (idx !== -1) {
-        this.artworks.splice(idx, 1)
-      }
-
       return artwork
-    },
-
-    async fetchArtworks() {
-      const supabase = useSupabaseClient()
-
-      const { data, error } = await supabase
-
-        .from('artworks')
-
-        .select(artworkSelectQuery)
-
-        .eq('is_public', true)
-
-        .eq('status', 'published')
-
-        .order('created_at', { ascending: false })
-
-      if (error) throw error
-
-      const artworks = (data ?? []).map((row) =>
-        mapArtworkRow(row as Parameters<typeof mapArtworkRow>[0]),
-      )
-      this.artworks = artworks
-      for (const artwork of artworks) {
-        this.artworkById[artwork.id] = artwork
-      }
     },
 
     async fetchArtworkById(id: string): Promise<Artwork | null> {
@@ -181,7 +145,8 @@ export const useArtworkStore = defineStore('artwork', {
       return this.cacheArtwork(updated)
     },
 
-    async toggleLike(id: string) {
+    async toggleLike(artwork: Artwork) {
+      const id = artwork.id
       const toast = useToast()
 
       try {
@@ -190,10 +155,6 @@ export const useArtworkStore = defineStore('artwork', {
         const userId = auth.user.value?.id
 
         if (!userId) throw new Error('请先登录')
-
-        const artwork = this.cachedArtworkById(id)
-
-        if (!artwork) return
 
         const wasCollected = artwork.likes.includes(userId)
 
@@ -223,6 +184,8 @@ export const useArtworkStore = defineStore('artwork', {
           artwork.likes = [...artwork.likes, userId]
         }
 
+        const cached = this.artworkById[id]
+        if (cached) cached.likes = artwork.likes
         toast.success(wasCollected ? '已取消收藏' : '已收藏')
       } catch (err) {
         const msg = (err as Error)?.message ?? '操作失败'
