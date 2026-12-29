@@ -3,9 +3,9 @@ import type { Artwork } from '../../utils/artworks-data'
 import { getUserIdFromToken } from '../../utils/auth'
 import { getSupabaseAdmin } from '../../utils/supabase-admin'
 import { getImageDimensions } from '../../utils/image-dimensions'
-import { copyFromTempToArtworks } from '../../utils/storage'
+import { prepareArtwork } from '../../utils/media-access'
+import { mediaViewer } from '../../utils/media-viewer'
 import { insertStyleCorrection } from '../../utils/style-corrections'
-import { randomUUID } from 'node:crypto'
 import { normalizeArtworkTitle } from '../../../utils/analysis-helpers'
 
 export default defineEventHandler(async (event) => {
@@ -46,10 +46,13 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  const imageUrl = await copyFromTempToArtworks(rawImageUrl)
-  const dims = await getImageDimensions(imageUrl)
+  if (body.isPublic !== undefined && typeof body.isPublic !== 'boolean') {
+    throw createError({ statusCode: 400, message: 'Invalid visibility' })
+  }
+  const { id, imageUrl, bytes } = await prepareArtwork(rawImageUrl, mediaViewer(event, userId))
+  const dims = await getImageDimensions(bytes)
   const newArtwork: Artwork = {
-    id: randomUUID(),
+    id,
     userId,
     title,
     style,
@@ -86,13 +89,9 @@ export default defineEventHandler(async (event) => {
 
   try {
     const supabase = getSupabaseAdmin()
-    await supabase.from('uploads').update({ saved: true }).eq('temp_path', rawImageUrl)
+    await supabase.from('uploads').update({ saved: true }).eq('id', id).eq('user_id', userId)
   } catch {
     // uploads 标记失败不影响保存
-  }
-
-  if (created.isPublic) {
-    // 公开作品加入 store 缓存需客户端 refresh；此处无操作
   }
 
   return created

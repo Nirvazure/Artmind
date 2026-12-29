@@ -6,6 +6,8 @@ import { getImageContentType } from '../server/utils/image-content-type'
 import { saveFile, copyFromTempToArtworks } from '../server/utils/storage'
 
 const projectUrl = 'https://storage-test.supabase.co'
+const id = '00000000-0000-4000-8000-000000000001'
+const owner = '00000000-0000-4000-8000-000000000002'
 const publicBase = `${projectUrl}/storage/v1/object/public/Artmind`
 Object.assign(globalThis, {
   useRuntimeConfig: () => ({
@@ -22,7 +24,7 @@ test('MIME detection reads bytes and rejects invalid images', async () => {
   await assert.rejects(getImageContentType(Buffer.from('not an image')))
 })
 
-test('save uploads actual image MIME to Artmind without overwrite and propagates errors', async (t) => {
+test('save uploads actual image MIME to private storage without overwrite and propagates errors', async (t) => {
   const jpeg = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } })
     .jpeg()
     .toBuffer()
@@ -31,15 +33,15 @@ test('save uploads actual image MIME to Artmind without overwrite and propagates
     requests.push({ url: String(url), options })
     return new Response(JSON.stringify({ Key: 'Artmind/temp/mismatch.png' }), { status: 200 })
   })
-  assert.equal(await saveFile(jpeg, 'mismatch.png'), `${publicBase}/temp/mismatch.png`)
+  await saveFile(jpeg, 'mismatch.png', id)
   assert.equal(requests.length, 1)
-  assert.equal(requests[0]!.url, `${projectUrl}/storage/v1/object/Artmind/temp/mismatch.png`)
+  assert.equal(requests[0]!.url, `${projectUrl}/storage/v1/object/Artmind-private/temp/${id}`)
   const headers = new Headers(requests[0]!.options.headers)
   assert.equal(headers.get('apikey'), 'sb_secret_test-storage')
   assert.equal(headers.get('content-type'), 'image/jpeg')
   assert.equal(headers.get('x-upsert'), 'false')
-  await assert.rejects(saveFile(Buffer.from('bad image'), 'bad.jpg'))
-  await assert.rejects(saveFile(jpeg, '../bad.jpg'))
+  await assert.rejects(saveFile(Buffer.from('bad image'), 'bad.jpg', id))
+  await assert.rejects(saveFile(jpeg, 'test.jpg', '../bad.jpg'))
   assert.equal(requests.length, 1)
   t.mock.method(
     globalThis,
@@ -49,32 +51,29 @@ test('save uploads actual image MIME to Artmind without overwrite and propagates
         status: 403,
       }),
   )
-  await assert.rejects(saveFile(jpeg, 'failed.jpg'), /denied/)
+  await assert.rejects(saveFile(jpeg, 'failed.jpg', id), /denied/)
 })
 
-test('copy uses the storage copy operation and leaves unrelated URLs unchanged', async (t) => {
+test('copy stays in the private bucket and rejects untrusted paths', async (t) => {
   const requests: Array<{ url: string; options: RequestInit }> = []
   t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, options: RequestInit) => {
     requests.push({ url: String(url), options })
     return new Response(JSON.stringify({ Key: 'Artmind/artworks/a.jpg' }), { status: 200 })
   })
-  assert.equal(
-    await copyFromTempToArtworks(`${publicBase}/temp/a.jpg`),
-    `${publicBase}/artworks/a.jpg`,
-  )
+  await copyFromTempToArtworks(id, owner)
   assert.equal(requests.length, 1)
   assert.equal(requests[0]!.url, `${projectUrl}/storage/v1/object/copy`)
   assert.deepEqual(JSON.parse(String(requests[0]!.options.body)), {
-    bucketId: 'Artmind',
-    sourceKey: 'temp/a.jpg',
-    destinationKey: 'artworks/a.jpg',
+    bucketId: 'Artmind-private',
+    sourceKey: 'temp/' + id,
+    destinationKey: 'artworks/' + owner + '/' + id,
   })
   for (const url of [
     'https://external.example/temp/a.jpg',
     `${publicBase}/artworks/a.jpg`,
     `${publicBase}/temp/../a.jpg`,
   ]) {
-    assert.equal(await copyFromTempToArtworks(url), url)
+    await assert.rejects(copyFromTempToArtworks(url, owner))
   }
   assert.equal(requests.length, 1)
 })
@@ -91,7 +90,7 @@ test('large PNG uploads retain the compressed JPEG MIME despite the original suf
     assert.equal(await getImageContentType(options.body as Buffer), 'image/jpeg')
     return new Response(JSON.stringify({ Key: 'Artmind/artworks/large.png' }), { status: 200 })
   })
-  assert.equal(await saveFile(png, 'large.png', 'artworks'), `${publicBase}/artworks/large.png`)
+  await saveFile(png, 'large.png', id)
 })
 
 test('copy retries succeed only when the existing destination has identical content', async (t) => {
@@ -113,15 +112,9 @@ test('copy retries succeed only when the existing destination has identical cont
       status: 200,
     })
   })
-  assert.equal(
-    await copyFromTempToArtworks(`${publicBase}/temp/retry.jpg`),
-    `${publicBase}/artworks/retry.jpg`,
-  )
+  await copyFromTempToArtworks(id, owner)
   destination = 'different image bytes'
-  await assert.rejects(
-    copyFromTempToArtworks(`${publicBase}/temp/retry.jpg`),
-    /already exists|different|conflict/i,
-  )
+  await assert.rejects(copyFromTempToArtworks(id, owner), /already exists|different|conflict/i)
   assert.ok(methods.every((method) => method === 'POST' || method === 'GET'))
 })
 
@@ -134,7 +127,7 @@ test('copy propagates non-conflict storage failures', async (t) => {
       { status: 403 },
     )
   })
-  await assert.rejects(copyFromTempToArtworks(`${publicBase}/temp/a.jpg`), /copy denied/)
+  await assert.rejects(copyFromTempToArtworks(id, owner), /copy denied/)
   assert.equal(requests, 1)
 })
 
@@ -152,8 +145,5 @@ test('legacy duplicate responses also require matching source and destination by
     }
     return new Response('same image', { status: 200 })
   })
-  assert.equal(
-    await copyFromTempToArtworks(`${publicBase}/temp/legacy.jpg`),
-    `${publicBase}/artworks/legacy.jpg`,
-  )
+  await copyFromTempToArtworks(id, owner)
 })

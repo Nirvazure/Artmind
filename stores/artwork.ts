@@ -39,65 +39,9 @@ export interface Artwork {
 }
 
 export const useArtworkStore = defineStore('artwork', {
-  state: () => ({
-    artworks: [] as Artwork[],
-
-    artworkById: {} as Record<string, Artwork>,
-  }),
-
-  getters: {
-    cachedArtworkById:
-      (state) =>
-      (id: string): Artwork | null =>
-        state.artworkById[id] ?? state.artworks.find((a) => a.id === id) ?? null,
-  },
-
   actions: {
-    cacheArtwork(artwork: Artwork) {
-      this.artworkById[artwork.id] = artwork
-
-      const idx = this.artworks.findIndex((a) => a.id === artwork.id)
-      if (artwork.isPublic) {
-        if (idx === -1) this.artworks.unshift(artwork)
-        else this.artworks[idx] = artwork
-      } else if (idx !== -1) {
-        this.artworks.splice(idx, 1)
-      }
-
-      return artwork
-    },
-
-    async fetchArtworks() {
-      const supabase = useSupabaseClient()
-
-      const { data, error } = await supabase
-
-        .from('artworks')
-
-        .select(artworkSelectQuery)
-
-        .eq('is_public', true)
-
-        .eq('status', 'published')
-
-        .order('created_at', { ascending: false })
-
-      if (error) throw error
-
-      const artworks = (data ?? []).map((row) =>
-        mapArtworkRow(row as Parameters<typeof mapArtworkRow>[0]),
-      )
-      this.artworks = artworks
-      for (const artwork of artworks) {
-        this.artworkById[artwork.id] = artwork
-      }
-    },
-
     async fetchArtworkById(id: string): Promise<Artwork | null> {
-      const cached = this.cachedArtworkById(id)
-
-      if (cached) return cached
-
+      // Visibility and the current account may have changed since the last visit.
       const supabase = useSupabaseClient()
 
       const { data, error } = await supabase
@@ -116,7 +60,7 @@ export const useArtworkStore = defineStore('artwork', {
 
       const artwork = mapArtworkRow(data as Parameters<typeof mapArtworkRow>[0])
 
-      return this.cacheArtwork(artwork)
+      return artwork
     },
 
     async addArtwork(payload: {
@@ -146,7 +90,7 @@ export const useArtworkStore = defineStore('artwork', {
         headers: { Authorization: `Bearer ${token}` },
       })
 
-      return this.cacheArtwork(created)
+      return created
     },
 
     async patchArtwork(
@@ -178,10 +122,11 @@ export const useArtworkStore = defineStore('artwork', {
         headers: { Authorization: `Bearer ${token}` },
       })
 
-      return this.cacheArtwork(updated)
+      return updated
     },
 
-    async toggleLike(id: string) {
+    async toggleLike(artwork: Artwork) {
+      const id = artwork.id
       const toast = useToast()
 
       try {
@@ -190,10 +135,6 @@ export const useArtworkStore = defineStore('artwork', {
         const userId = auth.user.value?.id
 
         if (!userId) throw new Error('请先登录')
-
-        const artwork = this.cachedArtworkById(id)
-
-        if (!artwork) return
 
         const wasCollected = artwork.likes.includes(userId)
 
@@ -246,7 +187,7 @@ export const useArtworkStore = defineStore('artwork', {
         headers,
       })
 
-      return this.cacheArtwork(updated)
+      return updated
     },
   },
 })

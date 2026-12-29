@@ -1,4 +1,3 @@
-import { getImageBuffer } from './image-utils'
 import { callPaintingInference } from './painting-client'
 import { KEREMBERKE_TO_STYLE } from './styles-data'
 
@@ -18,11 +17,11 @@ function mapKeremberkeLabelToStyle(label: string): string {
 /**
  * AI 分类抽象层
  * 仅使用 keremberke（Painting 服务）进行艺术流派分类
- * @param imageInput 图片 Buffer 或 URL（URL 时通过 HTTP 拉取）
+ * @param buffer 已通过访问校验的图片或当前请求上传的图片
  * @param _model 模型名称（保留，与 engine 关联）
  */
 export async function classify(
-  imageInput: Buffer | string,
+  buffer: Buffer,
   _model?: string,
 ): Promise<{
   styles: StylePrediction[]
@@ -46,7 +45,6 @@ export async function classify(
     console.warn('[classifier] Calling Painting service:', paintingUrl)
   }
 
-  const buffer = Buffer.isBuffer(imageInput) ? imageInput : await getImageBuffer(imageInput)
   const result = await callPaintingInference(buffer, paintingUrl)
 
   if (!result || result.length === 0) {

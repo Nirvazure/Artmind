@@ -16,7 +16,7 @@
           :scope="scope"
           :only-collected="onlyCollected"
           :loading="loading"
-          :filtered-count="filteredArtworks.length"
+          :filtered-count="filteredCount"
           @update:scope="updateGalleryFilters($event, false)"
           @update:only-collected="updateGalleryFilters($event ? 'community' : scope, $event)"
         />
@@ -43,14 +43,23 @@
             <v-sheet class="gallery-section m3-section" variant="flat">
               <div class="section-body">
                 <GalleryArtworkGrid
-                  :artworks="filteredArtworks"
+                  :artworks="artworks"
+                  paged
+                  :has-more="!!cursor && !loadingMore && !moreError"
                   :manage-own="scope === 'personal'"
                   :empty-text="emptyText"
                   :has-filters="!!filterStore.selectedStyle"
+                  @load-more="loadMore"
                   @updated="updateArtwork"
                   @collection-change="updateArtwork"
                   @clear-filters="clearFilters"
                 />
+                <div class="text-center">
+                  <v-progress-circular v-if="loadingMore" indeterminate size="24" />
+                  <v-btn v-else-if="cursor" variant="text" @click="loadMore">
+                    {{ moreError ? '加载失败，点击重试' : '加载更多' }}
+                  </v-btn>
+                </div>
               </div>
             </v-sheet>
           </template>
@@ -61,15 +70,12 @@
 </template>
 
 <script setup lang="ts">
-import {
-  filterGalleryArtworks,
-  resolveGalleryFilters,
-  selectGalleryArtworks,
-  type GalleryScope,
-} from '~/utils/gallery-filters'
+import { resolveGalleryFilters, type GalleryScope } from '~/utils/gallery-filters'
+import { galleryPage, galleryCounts, type GalleryCursor } from '~/utils/gallery-data'
+import type { Artwork } from '~/stores/artwork'
 definePageMeta({ layout: 'home' })
 
-const artworkStore = useArtworkStore()
+const db = useSupabaseClient()
 const filterStore = useGalleryFilterStore()
 const route = useRoute()
 const router = useRouter()
@@ -79,28 +85,12 @@ const scope = computed(() => galleryFilters.value.scope)
 const onlyCollected = computed(() => galleryFilters.value.onlyCollected)
 const requiresPersonalData = computed(() => scope.value === 'personal' || onlyCollected.value)
 const userId = computed(() => auth.user.value?.id)
-const personalViewEnabled = computed(() => requiresPersonalData.value && !auth.loading.value)
-const {
-  myArtworks,
-  myCollectedArtworks,
-  loading: personalPending,
-  error: personalError,
-  refresh: refreshPersonalArtworks,
-  updateArtwork,
-} = useUserArtworks(userId, personalViewEnabled)
 const needsLogin = computed(() => requiresPersonalData.value && !auth.isAuthenticated.value)
-const viewArtworks = computed(() =>
-  selectGalleryArtworks(
-    scope.value,
-    {
-      publicArtworks: artworkStore.artworks,
-      myArtworks: myArtworks.value,
-      collectedArtworks: myCollectedArtworks.value,
-      userId: userId.value,
-    },
-    onlyCollected.value,
-  ),
-)
+const view = computed(() => ({
+  personal: scope.value === 'personal',
+  collected: onlyCollected.value,
+}))
+const filter = computed(() => ({ ...view.value, style: filterStore.selectedStyle }))
 
 async function updateGalleryFilters(nextScope: GalleryScope, nextOnlyCollected: boolean) {
   await router.push({
@@ -132,45 +122,80 @@ const {
 )
 
 const {
+  data: first,
   pending: artworksPending,
   error: artworksError,
-  refresh: refreshPublicArtworks,
-} = await useAsyncData('gallery-artworks', async () => {
-  if (artworkStore.artworks.length === 0) {
-    await artworkStore.fetchArtworks()
-  }
-  return artworkStore.artworks.length
+  refresh: refreshArtworks,
+} = await useAsyncData('gallery-artworks', () => galleryPage(db, filter.value, userId.value), {
+  watch: [filter, userId],
 })
-
+const { data: counts, refresh: refreshCounts } = await useAsyncData(
+  'gallery-style-counts',
+  () => galleryCounts(db, view.value, userId.value),
+  { watch: [view, userId], lazy: true },
+)
+const artworkCounts = computed(() => counts.value ?? {})
 const loading = computed(
   () =>
     metaPending.value ||
     artworksPending.value ||
-    (requiresPersonalData.value && (auth.loading.value || personalPending.value)),
+    (requiresPersonalData.value && auth.loading.value),
 )
 const viewError = computed(() => {
   if (metaError.value) return '画廊筛选信息加载失败，请重试'
-  if (scope.value === 'community' && artworksError.value) return '社区作品加载失败，请重试'
-  return requiresPersonalData.value ? personalError.value : ''
+  return artworksError.value ? '作品加载失败，请重试' : ''
 })
-
 async function retryLoad() {
-  await Promise.all([
-    refreshMeta(),
-    ...(scope.value === 'community' ? [refreshPublicArtworks()] : []),
-    ...(requiresPersonalData.value ? [refreshPersonalArtworks()] : []),
-  ])
+  await Promise.all([refreshMeta(), refreshArtworks(), refreshCounts()])
+}
+const styles = computed(() => galleryMeta.value?.styles ?? [])
+const artworks = ref<Artwork[]>([])
+const cursor = ref<GalleryCursor>()
+const filteredCount = ref(0)
+const loadingMore = ref(false)
+const moreError = ref(false)
+let generation = 0
+watch(
+  [first, filter, userId],
+  () => {
+    generation++
+    artworks.value = [...(first.value?.items ?? [])]
+    filteredCount.value = first.value?.count ?? artworks.value.length
+    cursor.value = first.value?.next
+    loadingMore.value = false
+    moreError.value = false
+  },
+  { immediate: true },
+)
+
+async function loadMore() {
+  if (loading.value || loadingMore.value || !cursor.value) return
+  const version = generation
+  loadingMore.value = true
+  moreError.value = false
+  try {
+    const page = await galleryPage(db, filter.value, userId.value, cursor.value)
+    if (version !== generation) return
+    artworks.value.push(...page.items)
+    cursor.value = page.next
+  } catch {
+    if (version === generation) moreError.value = true
+  } finally {
+    if (version === generation) loadingMore.value = false
+  }
 }
 
-const styles = computed(() => galleryMeta.value?.styles ?? [])
-
-const artworkCounts = computed(() => {
-  const counts: Record<string, number> = {}
-  for (const item of viewArtworks.value) {
-    if (item.style) counts[item.style] = (counts[item.style] ?? 0) + 1
+function updateArtwork(updated: Artwork) {
+  const index = artworks.value.findIndex((item) => item.id === updated.id)
+  if (index === -1) return
+  if (onlyCollected.value && !updated.likes.includes(userId.value ?? '')) {
+    artworks.value.splice(index, 1)
+    filteredCount.value--
+    void refreshCounts()
+  } else {
+    artworks.value[index] = updated
   }
-  return counts
-})
+}
 
 function onStyleChange(style: string | null) {
   filterStore.selectedStyle = style
@@ -179,15 +204,12 @@ function onStyleChange(style: string | null) {
 const styleCoverMap = computed(() => {
   const map: Record<string, string> =
     scope.value === 'community' ? { ...(galleryMeta.value?.styleCovers ?? {}) } : {}
-  for (const item of viewArtworks.value) {
+  for (const item of artworks.value) {
     if (item.style && item.imageUrl) map[item.style] = item.imageUrl
   }
   return map
 })
 
-const filteredArtworks = computed(() =>
-  filterGalleryArtworks(viewArtworks.value, filterStore.selectedStyle),
-)
 const emptyText = computed(() => {
   if (filterStore.selectedStyle) return '没有匹配的作品'
   if (onlyCollected.value) return '当前范围内没有收藏的作品，可取消收藏筛选或切换画廊范围。'

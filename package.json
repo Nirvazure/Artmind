@@ -13,6 +13,7 @@
     "preview": "nuxt preview",
     "typecheck": "nuxt typecheck",
     "test": "node --experimental-strip-types --loader ./tests/ts-extension-loader.mjs --test tests/*.test.ts",
+    "storage:migrate-private": "node --experimental-strip-types scripts/migrate-private-storage.ts",
     "storage:cleanup": "node --experimental-strip-types scripts/cleanup-storage.ts"
   },
   "dependencies": {

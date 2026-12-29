@@ -28,7 +28,6 @@
           variant="panel"
           :current-id="currentArtworkId"
           :style="relatedStyle"
-          :artworks="artworkStore.artworks"
         />
         <AnalysisConfirmCard
           :can-save-to-gallery="canSaveToGallery"
@@ -130,8 +129,6 @@ function openArtworkActionDialog() {
 }
 
 const { painters: paintersCatalog } = useArtKnowledge()
-
-const artworkStore = useArtworkStore()
 
 const relatedStyle = computed(() => {
   const trimmed = props.selectedStyle?.trim()

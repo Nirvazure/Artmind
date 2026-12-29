@@ -135,6 +135,7 @@
 </template>
 
 <script setup lang="ts">
+import { randomArtworkId } from '~/utils/gallery-data'
 import VanillaTilt from 'vanilla-tilt'
 
 import type { AnalysisDisplayResult } from '~/composables/useAnalysisSession'
@@ -216,7 +217,9 @@ const frameAspectRatio = computed(() => {
   return 4 / 3
 })
 
-const canSwitch = computed(() => artworkStore.artworks.length > 1)
+const db = useSupabaseClient()
+const switching = ref(false)
+const canSwitch = computed(() => !switching.value && analysisSession.persistPhase.value === 'idle')
 const pageBusy = computed(
   () => artworkLoading.value || analysisSession.analysisPhase.value === 'running',
 )
@@ -245,7 +248,9 @@ const uploadFileName = computed(() => {
 const uploadBindings = computed(() => ({
   phase: uploadPhase.value,
   canAnalyze: canAnalyze.value,
-  loading: analysisSession.analysisPhase.value === 'running',
+  loading:
+    analysisSession.analysisPhase.value === 'running' ||
+    analysisSession.persistPhase.value !== 'idle',
   fileName: uploadFileName.value,
   previewUrl: displayImageSrc.value || undefined,
 }))
@@ -314,7 +319,6 @@ function syncEditableFromResult() {
 }
 
 function applyResolvedArtwork(updated: import('~/stores/artwork').Artwork) {
-  artworkStore.cacheArtwork(updated)
   analysisSession.commitSavedArtwork(updated, result.value)
   syncEditableFromResult()
 }
@@ -375,23 +379,24 @@ function encodeUrl(url: string) {
   }
 }
 
-function pickRandomOtherId(currentId: string): string | null {
-  const list = artworkStore.artworks.filter((a) => a.id !== currentId)
-  if (list.length === 0) return null
-  const i = Math.floor(Math.random() * list.length)
-  return list[i].id
-}
-
 async function switchToRandom() {
-  if (artworkStore.artworks.length < 2) {
-    await artworkStore.fetchArtworks().catch(() => {})
+  if (!canSwitch.value) return
+  switching.value = true
+  try {
+    const nextId = await randomArtworkId(db, id.value)
+    if (!nextId) {
+      toast.info('暂无其他公开作品')
+      return
+    }
+    await router.push({
+      path: '/' + nextId,
+      query: analyzeMode.value ? { analyse: 'true' } : undefined,
+    })
+  } catch {
+    toast.error('加载失败，请稍后重试')
+  } finally {
+    switching.value = false
   }
-  const nextId = pickRandomOtherId(id.value)
-  if (!nextId) return
-  await router.push({
-    path: `/${nextId}`,
-    query: analyzeMode.value ? { analyse: 'true' } : undefined,
-  })
 }
 
 function showMobileArtwork() {
@@ -427,13 +432,9 @@ async function loadArtwork() {
   }
 
   try {
-    let a = artworkStore.cachedArtworkById(id.value) ?? undefined
-    if (!a) {
-      artworkLoading.value = true
-      a = (await artworkStore.fetchArtworkById(id.value)) ?? undefined
-      if (sequence !== loadSequence) return
-    }
-
+    artworkLoading.value = true
+    const a = await artworkStore.fetchArtworkById(id.value)
+    if (sequence !== loadSequence) return
     if (!a) {
       pageError.value = '作品不存在'
       notFound.value = true
@@ -514,12 +515,14 @@ function onFileSelected(e: Event) {
 }
 
 function applyDroppedFile(file: File) {
-  const currentSubject = subject.value
-  if (currentSubject?.type === 'local-file') URL.revokeObjectURL(currentSubject.previewUrl)
   loadSequence += 1
   artworkLoading.value = false
   notFound.value = false
   pageError.value = ''
+  title.value = ''
+  selectedStyle.value = ''
+  editablePainters.value = []
+  saveDialogOpen.value = false
   analysisSession.setLocalFile(file, URL.createObjectURL(file))
   showMobileArtwork()
 }
@@ -562,6 +565,7 @@ async function saveToGallery(draft?: {
     pageError.value = '缺少图片地址，无法保存'
     return
   }
+  const sequence = loadSequence
   analysisSession.setPersistPhase('saving')
   try {
     const normalizedPainters = normalizePaintersInput(
@@ -588,6 +592,7 @@ async function saveToGallery(draft?: {
       aiPainters: r.painters,
       analysisResult,
     })
+    if (sequence !== loadSequence) return
     saveDialogOpen.value = false
     const hydratedAnalysis = created.analysisResult ?? analysisResult
     applyResolvedArtwork({
@@ -597,7 +602,7 @@ async function saveToGallery(draft?: {
     toast.success('已保存到你的画廊（仅自己可见）')
     await router.replace(`/${created.id}?analyse=true`)
   } catch (e: unknown) {
-    pageError.value = e instanceof Error ? e.message : '保存失败'
+    if (sequence === loadSequence) pageError.value = e instanceof Error ? e.message : '保存失败'
   } finally {
     analysisSession.setPersistPhase('idle')
   }
@@ -612,6 +617,7 @@ async function updateOwnedArtwork(draft?: {
   const a = currentArtwork.value
   const r = result.value
   if (!a || !r) return
+  const sequence = loadSequence
   analysisSession.setPersistPhase('updating')
   try {
     const normalizedPainters = normalizePaintersInput(
@@ -635,20 +641,18 @@ async function updateOwnedArtwork(draft?: {
         rawLabels: r.rawLabels,
       },
     })
+    if (sequence !== loadSequence) return
     saveDialogOpen.value = false
     applyResolvedArtwork(updated)
     toast.success('作品已更新')
   } catch (e: unknown) {
-    pageError.value = e instanceof Error ? e.message : '更新失败'
+    if (sequence === loadSequence) pageError.value = e instanceof Error ? e.message : '更新失败'
   } finally {
     analysisSession.setPersistPhase('idle')
   }
 }
 
 onMounted(async () => {
-  if (artworkStore.artworks.length === 0) {
-    artworkStore.fetchArtworks().catch(() => {})
-  }
   await loadArtwork()
   if (result.value) {
     await loadModelStyles()
@@ -660,6 +664,18 @@ onMounted(async () => {
 
 const frameRef = shallowRef<HTMLElement | null>(null)
 watch([id, analyzeMode], loadArtwork)
+watch(
+  () => auth.user.value?.id,
+  (next, previous) => {
+    if (!previous || next === previous) return
+    subject.value = null
+    saveDialogOpen.value = false
+    title.value = ''
+    selectedStyle.value = ''
+    editablePainters.value = []
+    void loadArtwork()
+  },
+)
 watch(id, () => {
   showMobileArtwork()
   mobileSawAnalyzing.value = false
@@ -676,8 +692,15 @@ watch(viewPhase, (phase) => {
   }
 })
 
+function releasePreview(previous: typeof subject.value) {
+  if (previous?.type === 'local-file') URL.revokeObjectURL(previous.previewUrl)
+}
+watch(subject, (_, previous) => releasePreview(previous), { flush: 'sync' })
+
 onUnmounted(() => {
-  if (subject.value?.type === 'local-file') URL.revokeObjectURL(subject.value.previewUrl)
+  loadSequence++
+  analysisSession.invalidateRequests()
+  releasePreview(subject.value)
   const tilt = (frameRef.value as (HTMLElement & { vanillaTilt?: { destroy: () => void } }) | null)
     ?.vanillaTilt
   tilt?.destroy()
